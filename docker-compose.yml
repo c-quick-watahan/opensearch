@@ -6,7 +6,7 @@ services:
       - discovery.type=single-node
       - bootstrap.memory_lock=true
       - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
-        # This evenronment is meant only for local development
+        # This environment is meant only for local development
       - "DISABLE_SECURITY_PLUGIN=true"
     ulimits:
       memlock:
@@ -27,7 +27,7 @@ services:
       - opensearch
     environment:
       - 'OPENSEARCH_HOSTS=["http://opensearch:9200"]'
-      # This evenronment is meant only for local development
+      # This environment is meant only for local development
       - "DISABLE_SECURITY_DASHBOARDS_PLUGIN=true"
     ports:
       - 5601:5601
