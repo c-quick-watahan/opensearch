@@ -1,11 +1,12 @@
 services:
   opensearch:
-    image: opensearchproject/opensearch:latest
+    image: opensearchproject/opensearch:3
     container_name: opensearch
     environment:
       - discovery.type=single-node
       - bootstrap.memory_lock=true
       - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
+        # This evenronment is meant only for local development
       - "DISABLE_SECURITY_PLUGIN=true"
     ulimits:
       memlock:
@@ -20,10 +21,13 @@ services:
       - 9200:9200
 
   dashboards:
-    image: opensearchproject/opensearch-dashboards:latest
+    image: opensearchproject/opensearch-dashboards:3
     container_name: opensearch-dashboards
+    depends_on:
+      - opensearch
     environment:
       - 'OPENSEARCH_HOSTS=["http://opensearch:9200"]'
+      # This evenronment is meant only for local development
       - "DISABLE_SECURITY_DASHBOARDS_PLUGIN=true"
     ports:
       - 5601:5601
