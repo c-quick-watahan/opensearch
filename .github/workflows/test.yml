@@ -1,0 +1,42 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, feat/*]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Start OpenSearch
+        run: |
+          docker compose up -d --build
+          sleep 30
+
+      - name: Wait for OpenSearch
+        run: |
+          for i in {1..30}; do
+            curl -s http://localhost:9200 && break
+            echo "Waiting for OpenSearch..."
+            sleep 5
+          done
+
+      - name: Run tests
+        run: pytest -v
+
+      - name: Stop OpenSearch
+        if: always()
+        run: docker compose down
