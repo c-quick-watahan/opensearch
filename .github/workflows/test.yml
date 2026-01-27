@@ -10,21 +10,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
 
-    services:
-      opensearch:
-        image: opensearchproject/opensearch:latest
-        ports:
-          - 9200:9200
-        env:
-          discovery.type: single-node
-          DISABLE_SECURITY_PLUGIN: "true"
-          OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
-        options: >-
-          --health-cmd "curl -f http://localhost:9200 || exit 1"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 10
-
     steps:
       - uses: actions/checkout@v4
 
@@ -36,11 +21,22 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Install Kuromoji plugin
+      - name: Start OpenSearch
         run: |
-          docker exec ${{ job.services.opensearch.id }} /usr/share/opensearch/bin/opensearch-plugin install analysis-kuromoji
-          docker restart ${{ job.services.opensearch.id }}
-          sleep 10
+          docker compose up -d --build
+          sleep 30
+
+      - name: Wait for OpenSearch
+        run: |
+          for i in {1..30}; do
+            curl -s http://localhost:9200 && break
+            echo "Waiting for OpenSearch..."
+            sleep 5
+          done
 
       - name: Run tests
         run: pytest -v
+
+      - name: Stop OpenSearch
+        if: always()
+        run: docker compose down
