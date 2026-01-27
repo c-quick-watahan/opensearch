@@ -7,10 +7,7 @@ def client():
     """OpenSearch client connection."""
     return OpenSearch(
         hosts=[{"host": "localhost", "port": 9200}],
-        # http_auth=("admin", "admin"),
-        use_ssl=False,
-        # verify_certs=False,
-        # ssl_show_warn=False
+        use_ssl=False
     )
 
 

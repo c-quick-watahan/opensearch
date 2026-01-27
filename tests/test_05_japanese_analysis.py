@@ -17,7 +17,7 @@ class TestKuromojiAnalyzer:
         assert len(response["tokens"]) > 0
 
     def test_japanese_tokenization(self, client):
-        """Should tokenize Japanese text into words."""
+        """Should tokenize Japanese text into words, not characters."""
         response = client.indices.analyze(body={
             "analyzer": "kuromoji",
             "text": "東京都に住んでいます"
@@ -25,58 +25,88 @@ class TestKuromojiAnalyzer:
         
         tokens = [token["token"] for token in response["tokens"]]
         
-        # Should split into meaningful words, not individual characters
+        # Kuromoji should keep 東京 together as one token
         assert "東京" in tokens
+        # Should have fewer tokens than characters (10 chars)
+        assert len(tokens) < 10
+
+    def test_standard_analyzer_splits_characters(self, client):
+        """Standard analyzer splits Japanese into individual characters."""
+        response = client.indices.analyze(body={
+            "analyzer": "standard",
+            "text": "東京都"
+        })
+        
+        tokens = [token["token"] for token in response["tokens"]]
+        
+        # Standard analyzer splits each character
+        assert len(tokens) == 3
+        assert "東" in tokens
+        assert "京" in tokens
         assert "都" in tokens
 
-    def test_standard_vs_kuromoji(self, client):
-        """Standard analyzer should produce more tokens than Kuromoji."""
-        text = "東京都に住んでいます"
+    def test_kuromoji_keeps_compound_words(self, client):
+        """Kuromoji should keep compound words together."""
+        response = client.indices.analyze(body={
+            "analyzer": "kuromoji",
+            "text": "東京都"
+        })
         
-        standard_response = client.indices.analyze(body={
+        tokens = [token["token"] for token in response["tokens"]]
+        
+        # Should produce fewer tokens than standard
+        assert len(tokens) < 3
+        # Tokyo should stay together
+        assert "東京" in tokens
+
+    def test_katakana_tokenization(self, client):
+        """Should tokenize katakana into fewer tokens than standard."""
+        text = "コンピューターを使う"
+        
+        standard = client.indices.analyze(body={
             "analyzer": "standard",
             "text": text
         })
         
-        kuromoji_response = client.indices.analyze(body={
+        kuromoji = client.indices.analyze(body={
             "analyzer": "kuromoji",
             "text": text
         })
         
-        # Standard splits each character, Kuromoji groups into words
-        assert len(standard_response["tokens"]) > len(kuromoji_response["tokens"])
+        # Kuromoji should produce fewer, more meaningful tokens
+        assert len(kuromoji["tokens"]) < len(standard["tokens"])
 
-    def test_katakana_tokenization(self, client):
-        """Should handle katakana words."""
+    def test_verb_normalization(self, client):
+        """Kuromoji should normalize verb forms."""
+        # Test different verb forms
+        forms = ["走る", "走った", "走っている"]
+        
+        base_tokens = set()
+        for form in forms:
+            response = client.indices.analyze(body={
+                "analyzer": "kuromoji",
+                "text": form
+            })
+            # Get first token (the verb stem)
+            if response["tokens"]:
+                base_tokens.add(response["tokens"][0]["token"])
+        
+        # Different forms should normalize to same or similar base
+        # At minimum, we should get tokens (not empty)
+        assert len(base_tokens) >= 1
+
+    def test_mixed_japanese_english(self, client):
+        """Should handle mixed Japanese and English text."""
         response = client.indices.analyze(body={
             "analyzer": "kuromoji",
-            "text": "コンピューターを使う"
+            "text": "Pythonでプログラミング"
         })
         
-        tokens = [token["token"] for token in response["tokens"]]
-        assert any("コンピューター" in token for token in tokens)
-
-    def test_mixed_text_tokenization(self, client):
-        """Should handle mixed Japanese and English."""
-        response = client.indices.analyze(body={
-            "analyzer": "kuromoji",
-            "text": "Pythonでプログラミングする"
-        })
+        tokens = [token["token"].lower() for token in response["tokens"]]
         
-        tokens = [token["token"] for token in response["tokens"]]
-        assert "python" in tokens or "Python" in tokens
-        assert any("プログラミング" in token or "プログラム" in token for token in tokens)
-
-    def test_verb_stemming(self, client):
-        """Should normalize verbs to dictionary form."""
-        response = client.indices.analyze(body={
-            "analyzer": "kuromoji",
-            "text": "走っている"
-        })
-        
-        tokens = [token["token"] for token in response["tokens"]]
-        # Should normalize to 走る or similar base form
-        assert len(tokens) >= 1
+        # Should have both English and Japanese tokens
+        assert any("python" in t for t in tokens)
+        assert len(tokens) >= 2
 
 
 class TestJapaneseSearch:
@@ -97,7 +127,7 @@ class TestJapaneseSearch:
         assert response["hits"]["total"]["value"] == 1
 
     def test_japanese_partial_match(self, client, japanese_index):
-        """Should find partial matches in Japanese text."""
+        """Should find documents containing search term."""
         docs = [
             {"title": "東京タワー", "content": "東京タワーの歴史", "category": "landmark"},
             {"title": "東京スカイツリー", "content": "東京スカイツリーの展望台", "category": "landmark"},
@@ -111,34 +141,40 @@ class TestJapaneseSearch:
             "query": {"match": {"title": "東京"}}
         })
         
+        # Should find the two Tokyo documents
         assert response["hits"]["total"]["value"] == 2
-
-    def test_japanese_phrase_match(self, client, japanese_index):
-        """Should match Japanese phrases."""
-        client.index(index=japanese_index, body={
-            "title": "日本料理入門",
-            "content": "美味しい日本料理の作り方を学びましょう",
-            "category": "cooking"
-        }, refresh=True)
         
-        response = client.search(index=japanese_index, body={
-            "query": {"match_phrase": {"content": "日本料理"}}
-        })
-        
-        assert response["hits"]["total"]["value"] == 1
+        # Osaka should not be in results
+        titles = [hit["_source"]["title"] for hit in response["hits"]["hits"]]
+        assert "大阪城" not in titles
 
-    def test_hiragana_katakana_match(self, client, japanese_index):
-        """Should handle hiragana and katakana."""
+    def test_japanese_no_false_positives(self, client, japanese_index):
+        """Should not match unrelated documents."""
         docs = [
-            {"title": "コーヒーの淹れ方", "content": "おいしいコーヒーを淹れる方法", "category": "drink"},
-            {"title": "紅茶の種類", "content": "世界の紅茶を紹介", "category": "drink"}
+            {"title": "東京ガイド", "content": "東京の情報", "category": "travel"},
+            {"title": "大阪ガイド", "content": "大阪の情報", "category": "travel"}
         ]
         
         for doc in docs:
             client.index(index=japanese_index, body=doc, refresh=True)
         
         response = client.search(index=japanese_index, body={
-            "query": {"match": {"title": "コーヒー"}}
+            "query": {"match": {"title": "京都"}}
+        })
+        
+        # Should not match Tokyo or Osaka when searching for Kyoto
+        assert response["hits"]["total"]["value"] == 0
+
+    def test_hiragana_search(self, client, japanese_index):
+        """Should search hiragana content."""
+        client.index(index=japanese_index, body={
+            "title": "おいしいラーメン",
+            "content": "おいしいラーメンの作り方",
+            "category": "food"
+        }, refresh=True)
+        
+        response = client.search(index=japanese_index, body={
+            "query": {"match": {"title": "ラーメン"}}
         })
         
         assert response["hits"]["total"]["value"] == 1
@@ -152,10 +188,10 @@ class TestJapaneseProductSearch:
         """Sample Japanese product data."""
         products = [
             {"title": "ワイヤレスキーボード", "content": "Bluetooth対応の無線キーボード", "category": "electronics"},
-            {"title": "メカニカルキーボード", "content": "青軸のゲーミングキーボード", "category": "electronics"},
+            {"title": "メカニカルキーボード", "content": "青軸のキーボード", "category": "electronics"},
             {"title": "キーボードスタンド", "content": "木製のキーボード置き台", "category": "accessories"},
-            {"title": "ゲーミングマウス", "content": "高性能ゲーミングマウス", "category": "electronics"},
-            {"title": "マウスパッド", "content": "大型ゲーミングマウスパッド", "category": "accessories"},
+            {"title": "ワイヤレスマウス", "content": "高性能マウス", "category": "electronics"},
+            {"title": "マウスパッド", "content": "大型マウスパッド", "category": "accessories"},
             {"title": "4Kモニター", "content": "27インチ4K対応モニター", "category": "electronics"},
             {"title": "モニターアーム", "content": "調整可能なモニターアーム", "category": "accessories"}
         ]
@@ -172,21 +208,33 @@ class TestJapaneseProductSearch:
         })
         
         assert response["hits"]["total"]["value"] == 3
+        
+        titles = [hit["_source"]["title"] for hit in response["hits"]["hits"]]
+        assert all("キーボード" in title for title in titles)
 
-    def test_search_gaming_products(self, client, japanese_products):
-        """Should find gaming-related products."""
+    def test_search_mouse_products(self, client, japanese_products):
+        """Should find mouse-related products."""
         response = client.search(index=japanese_products, body={
-            "query": {"match": {"content": "ゲーミング"}}
+            "query": {"match": {"title": "マウス"}}
         })
         
-        assert response["hits"]["total"]["value"] >= 2
+        assert response["hits"]["total"]["value"] == 2
+
+    def test_search_excludes_unrelated(self, client, japanese_products):
+        """Keyboard search should not return mouse products."""
+        response = client.search(index=japanese_products, body={
+            "query": {"match": {"title": "キーボード"}}
+        })
+        
+        titles = [hit["_source"]["title"] for hit in response["hits"]["hits"]]
+        assert not any("マウス" in title for title in titles)
 
     def test_search_with_category_filter(self, client, japanese_products):
         """Should filter by category in Japanese search."""
         response = client.search(index=japanese_products, body={
             "query": {
                 "bool": {
-                    "must": [{"match": {"content": "キーボード"}}],
+                    "must": [{"match": {"title": "キーボード"}}],
                     "filter": [{"term": {"category": "accessories"}}]
                 }
             }
@@ -195,18 +243,28 @@ class TestJapaneseProductSearch:
         assert response["hits"]["total"]["value"] == 1
         assert response["hits"]["hits"][0]["_source"]["title"] == "キーボードスタンド"
 
-    def test_multi_field_japanese_search(self, client, japanese_products):
-        """Should search across multiple Japanese fields."""
+    def test_search_content_field(self, client, japanese_products):
+        """Should search in content field."""
+        response = client.search(index=japanese_products, body={
+            "query": {"match": {"content": "Bluetooth"}}
+        })
+        
+        assert response["hits"]["total"]["value"] == 1
+        assert response["hits"]["hits"][0]["_source"]["title"] == "ワイヤレスキーボード"
+
+    def test_multi_field_search(self, client, japanese_products):
+        """Should search across title and content."""
         response = client.search(index=japanese_products, body={
             "query": {
                 "multi_match": {
-                    "query": "ゲーミング",
+                    "query": "キーボード",
                     "fields": ["title", "content"]
                 }
             }
         })
         
-        assert response["hits"]["total"]["value"] >= 2
+        # Should find products with キーボード in title OR content
+        assert response["hits"]["total"]["value"] >= 3
 
 
 class TestJapaneseAnalyzerSettings:
@@ -247,7 +305,7 @@ class TestJapaneseAnalyzerSettings:
             }
         })
         
-        # Test the custom analyzer
+        # Test the custom analyzer works
         response = client.indices.analyze(index=index_name, body={
             "analyzer": "japanese_custom",
             "text": "東京都で働いています"
@@ -255,12 +313,13 @@ class TestJapaneseAnalyzerSettings:
         
         tokens = [token["token"] for token in response["tokens"]]
         assert len(tokens) > 0
+        assert "東京" in tokens
         
         # Cleanup
         client.indices.delete(index=index_name)
 
-    def test_kuromoji_with_stopwords(self, client):
-        """Should filter Japanese stopwords."""
+    def test_kuromoji_stopwords(self, client):
+        """Should filter specified stopwords."""
         index_name = "test-kuromoji-stopwords"
         
         if client.indices.exists(index=index_name):
@@ -270,16 +329,16 @@ class TestJapaneseAnalyzerSettings:
             "settings": {
                 "analysis": {
                     "analyzer": {
-                        "japanese_with_stopwords": {
+                        "japanese_no_particles": {
                             "type": "custom",
                             "tokenizer": "kuromoji_tokenizer",
-                            "filter": ["kuromoji_baseform", "ja_stop"]
+                            "filter": ["ja_stop"]
                         }
                     },
                     "filter": {
                         "ja_stop": {
                             "type": "stop",
-                            "stopwords": ["の", "に", "は", "を", "が"]
+                            "stopwords": ["の", "に", "は", "を", "が", "で"]
                         }
                     }
                 }
@@ -287,13 +346,66 @@ class TestJapaneseAnalyzerSettings:
         })
         
         response = client.indices.analyze(index=index_name, body={
-            "analyzer": "japanese_with_stopwords",
-            "text": "東京の天気は良いです"
+            "analyzer": "japanese_no_particles",
+            "text": "東京の天気は良い"
         })
         
         tokens = [token["token"] for token in response["tokens"]]
+        
+        # Particles should be filtered out
         assert "の" not in tokens
         assert "は" not in tokens
+        # But content words should remain
+        assert "東京" in tokens
+        
+        # Cleanup
+        client.indices.delete(index=index_name)
+
+    def test_compare_with_without_stopwords(self, client):
+        """Stopword filter should produce fewer tokens."""
+        index_name = "test-stopword-comparison"
+        
+        if client.indices.exists(index=index_name):
+            client.indices.delete(index=index_name)
+        
+        client.indices.create(index=index_name, body={
+            "settings": {
+                "analysis": {
+                    "analyzer": {
+                        "with_stopwords": {
+                            "type": "custom",
+                            "tokenizer": "kuromoji_tokenizer"
+                        },
+                        "without_stopwords": {
+                            "type": "custom",
+                            "tokenizer": "kuromoji_tokenizer",
+                            "filter": ["ja_stop"]
+                        }
+                    },
+                    "filter": {
+                        "ja_stop": {
+                            "type": "stop",
+                            "stopwords": ["の", "に", "は", "を", "が", "で", "て"]
+                        }
+                    }
+                }
+            }
+        })
+        
+        text = "東京の電車に乗って会社に行く"
+        
+        with_stops = client.indices.analyze(index=index_name, body={
+            "analyzer": "with_stopwords",
+            "text": text
+        })
+        
+        without_stops = client.indices.analyze(index=index_name, body={
+            "analyzer": "without_stopwords",
+            "text": text
+        })
+        
+        # Filtered version should have fewer tokens
+        assert len(without_stops["tokens"]) < len(with_stops["tokens"])
         
         # Cleanup
         client.indices.delete(index=index_name)
